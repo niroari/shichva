@@ -35,21 +35,17 @@ service cloud.firestore {
     // Fields:
     //   - list: list of string (required, max 150 student names)
     //
-    // Document: classes/{classId}/meta/seating_survey
+    // Document: classes/{classId}/meta/seating_survey (admin only)
     // Fields:
     //   - isActive: bool (required)
     //   - title: string (optional, max 100 chars)
     //   - updatedAt: string (required, max 50 chars)
-    //   - requests: map of SeatingRequestItem (required, max 150 entries)
-    //     Each request entry contains:
-    //       - token: string (required, max 50 chars, immutable by student)
-    //       - studentName: string (required, max 100 chars, immutable by student)
-    //       - eligible: bool (required, immutable by student, must be true to submit)
-    //       - createdAt: string (required, max 50 chars, immutable by student)
-    //       - choice1: string (required on submit, 1-100 chars)
-    //       - choice2: string (optional, 0-100 chars)
-    //       - note: string (optional, 0-500 chars)
-    //       - submittedAt: string (optional, max 50 chars)
+    //
+    // Collection: classes/{classId}/seating_requests/{token}
+    // One document per student. The unguessable token in the student's link is the document id.
+    // Fields:
+    //   - token, studentName, eligible, createdAt, partners (set by admin only)
+    //   - choice1, choice2, note, submittedAt (set by the student)
     //
     // Collection: classes/{classId}/{document=**}
     // Protected content (announcements, schedule, events, seating, gallery, teachers, links, etc.)
@@ -84,6 +80,15 @@ service cloud.firestore {
         getUserData().role == 'admin' ||
         getUserData().status == 'approved'
       );
+    }
+
+    // Dedicated assistant account: may only add and delete events in kita2.
+    // The UID below is that account's User UID (Firebase Console > Authentication).
+    // To revoke access, remove this function and the rule that uses it, then redeploy.
+    function isEventsAssistant() {
+      return isAuthenticated() &&
+        request.auth.uid == 'OWmP2njpgIc4SEXFf0tYKKOAnlR2' &&
+        isApprovedOrAdmin();
     }
 
     function areImmutableFieldsUnchanged(fields) {
@@ -127,42 +132,53 @@ service cloud.firestore {
         (!('notificationEmail' in data) || (data.notificationEmail is string && data.notificationEmail.size() <= 100));
     }
 
-    function isValidWhitelistDoc(data) {
-      return data.keys().hasOnly(['emails']) &&
-        data.emails is list &&
-        data.emails.size() <= 500;
+    function isSurveyOpenFor(classId, seatRequest) {
+      return seatRequest.eligible == true &&
+        get(/databases/$(database)/documents/classes/$(classId)/meta/seating_survey).data.isActive == true;
     }
 
-    function isValidStudentsDoc(data) {
-      return data.keys().hasOnly(['list']) &&
-        data.list is list &&
-        data.list.size() <= 150;
+    function isValidSeatingChoice(data, partners) {
+      return data.diff(resource.data).affectedKeys().hasOnly(['choice1', 'choice2', 'note', 'submittedAt']) &&
+        data.choice1 in partners &&
+        (data.choice2 == '' || (data.choice2 in partners && data.choice2 != data.choice1)) &&
+        data.note is string &&
+        data.note.size() <= 500 &&
+        data.submittedAt is string &&
+        data.submittedAt.size() <= 50;
     }
 
-    function isValidAdminSeatingSurvey(data) {
-      return data.keys().hasOnly(['isActive', 'title', 'updatedAt', 'requests']) &&
-        data.isActive is bool &&
-        (!('title' in data) || (data.title is string && data.title.size() <= 100)) &&
-        data.updatedAt is string &&
-        data.updatedAt.size() <= 50 &&
-        data.requests is map &&
-        data.requests.size() <= 150;
+    function isWhitelistedEmail() {
+      return request.auth.token.email in
+        get(/databases/$(database)/documents/classes/kita2/meta/whitelist).data.emails;
     }
 
-    function isValidStudentSurveyUpdate() {
-      let docDiff = request.resource.data.diff(resource.data);
-      let reqDiff = request.resource.data.requests.diff(resource.data.requests);
-      return resource.data.isActive == true &&
-        request.resource.data.isActive == true &&
-        docDiff.affectedKeys().hasOnly(['requests', 'updatedAt']) &&
-        request.resource.data.updatedAt is string &&
-        request.resource.data.updatedAt.size() <= 50 &&
-        request.resource.data.requests is map &&
-        resource.data.requests is map &&
-        request.resource.data.requests.size() <= 150 &&
-        reqDiff.addedKeys().size() == 0 &&
-        reqDiff.removedKeys().size() == 0 &&
-        reqDiff.affectedKeys().size() <= 1;
+    // A new user may move themselves from pending to approved only if the teacher listed their email
+    function isWhitelistApproval() {
+      return resource.data.status == 'pending' &&
+        request.resource.data.status == 'approved' &&
+        request.resource.data.approvedBy == 'whitelist_auto' &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'approvedAt', 'approvedBy']) &&
+        isWhitelistedEmail();
+    }
+
+    // Class data that approved students and parents must not read
+    function isAdminOnlyContent(section, docId) {
+      return section == 'seating_requests' ||
+        (section == 'meta' && docId in ['seating_survey', 'students', 'whitelist']);
+    }
+
+    // Matches the event shape written by components/admin/tabs/AdminEvents.tsx
+    function isValidEventDoc(data) {
+      return data.keys().hasOnly(['date', 'endDate', 'title', 'time', 'category']) &&
+        data.keys().hasAll(['date', 'title', 'time', 'category']) &&
+        data.date is timestamp &&
+        (!('endDate' in data) || data.endDate == null || (data.endDate is timestamp && data.endDate >= data.date)) &&
+        data.title is string &&
+        data.title.size() > 0 &&
+        data.title.size() <= 200 &&
+        data.time is string &&
+        data.time.size() <= 50 &&
+        data.category in ['מבחן', 'בוחן', 'אירוע', 'חג', 'חופש', 'טיול'];
     }
 
     // ===============================================================
@@ -172,13 +188,20 @@ service cloud.firestore {
     // User management collection
     match /users/{userId} {
       allow read: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
-      // On create, user can register their own profile with student or parent role (or admin can create any)
+      // Users register themselves as a pending student or parent, under their own email
       allow create: if isUserDoc(userId) && isValidUserDoc(request.resource.data) &&
-        (request.resource.data.role in ['student', 'parent'] || isAdmin());
-      // On update, users can update their profile but cannot change their role, status, uid, or createdAt unless admin
+        request.resource.data.uid == userId &&
+        request.resource.data.email == request.auth.token.email &&
+        request.resource.data.role in ['student', 'parent'] &&
+        request.resource.data.status == 'pending' &&
+        !request.resource.data.keys().hasAny(['approvedAt', 'approvedBy']);
+      // Users can edit their own name, but only an admin or the whitelist can approve them
       allow update: if isValidUserDoc(request.resource.data) && (
-        (isUserDoc(userId) && areImmutableFieldsUnchanged(['role', 'status', 'uid', 'createdAt'])) ||
-        isAdmin()
+        isAdmin() ||
+        (isUserDoc(userId) && (
+          areImmutableFieldsUnchanged(['role', 'status', 'uid', 'email', 'createdAt', 'approvedAt', 'approvedBy']) ||
+          isWhitelistApproval()
+        ))
       );
       allow delete: if isAdmin();
     }
@@ -191,33 +214,23 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
-    // Class meta: Whitelist (Authenticated users check whitelist upon sign up)
-    match /classes/{classId}/meta/whitelist {
-      allow read: if isAuthenticated();
-      allow create: if isAdmin() && isValidWhitelistDoc(request.resource.data);
-      allow update: if isAdmin() && isValidWhitelistDoc(request.resource.data);
-      allow delete: if isAdmin();
+    // Seating survey: whoever holds a student's link can open and answer that one request.
+    // `list` is not allowed, so requests and links cannot be discovered.
+    match /classes/{classId}/seating_requests/{token} {
+      allow get: if isSurveyOpenFor(classId, resource.data);
+      allow update: if isSurveyOpenFor(classId, resource.data) &&
+        isValidSeatingChoice(request.resource.data, resource.data.partners);
     }
 
-    // Class meta: Student Roster (Public read for seating survey dropdown; admin managed)
-    match /classes/{classId}/meta/students {
-      allow read: if true;
-      allow create: if isAdmin() && isValidStudentsDoc(request.resource.data);
-      allow update: if isAdmin() && isValidStudentsDoc(request.resource.data);
-      allow delete: if isAdmin();
-    }
-
-    // Class meta: Seating Survey (Public read to check isActive and token; student self-submission update; admin full control)
-    match /classes/{classId}/meta/seating_survey {
-      allow read: if true;
-      allow create: if isAdmin() && isValidAdminSeatingSurvey(request.resource.data);
-      allow update: if (isAdmin() && isValidAdminSeatingSurvey(request.resource.data)) || isValidStudentSurveyUpdate();
-      allow delete: if isAdmin();
+    // Events: the assistant account can add and delete, not edit (admins are covered by the rule below)
+    match /classes/kita2/events/{eventId} {
+      allow create: if isEventsAssistant() && isValidEventDoc(request.resource.data);
+      allow delete: if isEventsAssistant();
     }
 
     // Protected class content (announcements, schedule, events, seating, gallery, teachers, links, subjects, emergency, etc.)
-    match /classes/{classId}/{document=**} {
-      allow read: if isApprovedOrAdmin();
+    match /classes/{classId}/{section}/{docId}/{rest=**} {
+      allow read: if isAdmin() || (isApprovedOrAdmin() && !isAdminOnlyContent(section, docId));
       allow write: if isAdmin();
     }
 

@@ -1,7 +1,23 @@
 import { NextResponse } from "next/server";
 import { db } from "@/lib/firebase";
-import { doc, getDoc, setDoc } from "firebase/firestore";
-import { SeatingSurveyMeta, SeatingRequestItem } from "@/types/seating-request";
+import { doc, getDoc, updateDoc } from "firebase/firestore";
+import { requestRef } from "@/lib/seatingSurvey";
+import { SeatingRequestItem } from "@/types/seating-request";
+
+const INVALID_LINK = "הקישור אינו תקף או שהסקר סגור כרגע. נא לפנות למורה.";
+
+// Firestore rules allow reading a request only by its exact token, and only
+// while the survey is open and the student is eligible.
+async function loadRequest(classId: string, token: unknown): Promise<SeatingRequestItem | null> {
+  if (typeof token !== "string" || !/^[\w-]{16,64}$/.test(token)) return null;
+  try {
+    const snap = await getDoc(requestRef(classId, token));
+    return snap.exists() ? (snap.data() as SeatingRequestItem) : null;
+  } catch (err) {
+    if ((err as { code?: string })?.code === "permission-denied") return null;
+    throw err;
+  }
+}
 
 export async function GET(request: Request) {
   try {
@@ -13,43 +29,13 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: "חסר מזהה קישור (token)" }, { status: 400 });
     }
 
-    // 1. Fetch survey meta
-    const surveyRef = doc(db, "classes", classId, "meta", "seating_survey");
-    const surveySnap = await getDoc(surveyRef);
-
-    if (!surveySnap.exists()) {
-      return NextResponse.json({ error: "סקר מקומות ישיבה אינו פעיל כרגע" }, { status: 404 });
-    }
-
-    const surveyData = surveySnap.data() as SeatingSurveyMeta;
-
-    if (!surveyData.isActive) {
-      return NextResponse.json({ error: "סקר מקומות הישיבה נסגר על ידי המורה" }, { status: 403 });
-    }
-
-    // Find the request matching this token
-    const studentRequest = Object.values(surveyData.requests || {}).find(
-      (item) => item.token === token && item.eligible
-    );
-
+    const studentRequest = await loadRequest(classId, token);
     if (!studentRequest) {
-      return NextResponse.json({ error: "קישור זה אינו תקף או שאינך מורשה לגשת לסקר" }, { status: 404 });
+      return NextResponse.json({ error: INVALID_LINK }, { status: 404 });
     }
 
-    // 2. Fetch class settings and students roster
-    const [settingsSnap, studentsSnap] = await Promise.all([
-      getDoc(doc(db, "classes", classId, "meta", "settings")),
-      getDoc(doc(db, "classes", classId, "meta", "students")),
-    ]);
-
+    const settingsSnap = await getDoc(doc(db, "classes", classId, "meta", "settings"));
     const settings = settingsSnap.exists() ? settingsSnap.data() : {};
-    const fullRoster = studentsSnap.exists() ? ((studentsSnap.data()?.list as string[]) ?? []) : [];
-
-    // Filter roster to exclude the student themselves
-    const availablePartners = fullRoster
-      .map((s) => s.trim())
-      .filter((s) => s && s !== studentRequest.studentName)
-      .sort((a, b) => a.localeCompare(b, "he"));
 
     return NextResponse.json({
       studentName: studentRequest.studentName,
@@ -57,7 +43,7 @@ export async function GET(request: Request) {
       choice2: studentRequest.choice2 || "",
       note: studentRequest.note || "",
       submittedAt: studentRequest.submittedAt || null,
-      availablePartners,
+      availablePartners: studentRequest.partners,
       className: settings.className || "הכיתה שלנו",
       schoolName: settings.schoolName || "",
       theme: settings.theme || "kita2",
@@ -90,29 +76,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "חובה לבחור לפחות עדיפות ראשונה" }, { status: 400 });
     }
 
-    const surveyRef = doc(db, "classes", classId, "meta", "seating_survey");
-    const surveySnap = await getDoc(surveyRef);
-
-    if (!surveySnap.exists()) {
-      return NextResponse.json({ error: "סקר מקומות ישיבה אינו פעיל" }, { status: 404 });
+    const currentItem = await loadRequest(classId, token);
+    if (!currentItem) {
+      return NextResponse.json({ error: INVALID_LINK }, { status: 404 });
     }
-
-    const surveyData = surveySnap.data() as SeatingSurveyMeta;
-
-    if (!surveyData.isActive) {
-      return NextResponse.json({ error: "סקר מקומות הישיבה נסגר" }, { status: 403 });
-    }
-
-    const requests = surveyData.requests || {};
-    const matchingKey = Object.keys(requests).find(
-      (k) => requests[k].token === token && requests[k].eligible
-    );
-
-    if (!matchingKey) {
-      return NextResponse.json({ error: "קישור לא תקף או שההרשאה בוטלה" }, { status: 404 });
-    }
-
-    const currentItem = requests[matchingKey];
 
     // Cannot choose themselves
     if (choice1.trim() === currentItem.studentName || choice2?.trim() === currentItem.studentName) {
@@ -124,31 +91,26 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "עדיפות ראשונה ושנייה חייבות להיות תלמידים שונים" }, { status: 400 });
     }
 
-    // Update item
-    const updatedItem: SeatingRequestItem = {
-      ...currentItem,
+    if ([choice1, choice2].some((c) => c?.trim() && !currentItem.partners.includes(c.trim()))) {
+      return NextResponse.json({ error: "ניתן לבחור רק תלמידים מרשימת הכיתה" }, { status: 400 });
+    }
+
+    if (note.trim().length > 500) {
+      return NextResponse.json({ error: "ההערה ארוכה מדי (עד 500 תווים)" }, { status: 400 });
+    }
+
+    const submittedAt = new Date().toISOString();
+    await updateDoc(requestRef(classId, token), {
       choice1: choice1.trim(),
       choice2: choice2?.trim() || "",
       note: note.trim(),
-      submittedAt: new Date().toISOString(),
-    };
-
-    requests[matchingKey] = updatedItem;
-
-    await setDoc(
-      surveyRef,
-      {
-        ...surveyData,
-        updatedAt: new Date().toISOString(),
-        requests,
-      },
-      { merge: true }
-    );
+      submittedAt,
+    });
 
     return NextResponse.json({
       success: true,
       message: "הבחירות שלך נשמרו בהצלחה!",
-      submittedAt: updatedItem.submittedAt,
+      submittedAt,
     });
   } catch (err: unknown) {
     console.error("Error submitting seating request:", err);

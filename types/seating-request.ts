@@ -7,13 +7,13 @@ export interface SeatingRequestItem {
   note?: string;
   submittedAt?: string;
   createdAt: string;
+  partners: string[]; // classmates this student may choose
 }
 
 export interface SeatingSurveyMeta {
   isActive: boolean;
   title?: string;
   updatedAt: string;
-  requests: Record<string, SeatingRequestItem>; // keyed by studentName
 }
 
 export interface AutoSeatingResult {

@@ -1,20 +1,16 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { doc, getDoc, setDoc } from "firebase/firestore";
+import { updateDoc, writeBatch } from "firebase/firestore";
 import { db } from "@/lib/firebase";
-import { SeatingRequestItem, SeatingSurveyMeta } from "@/types/seating-request";
+import { requestRef, SeatingRequests, surveyRef, syncSurvey } from "@/lib/seatingSurvey";
 
 interface Props {
   classId: string;
   roster: string[];
   isOpen: boolean;
   onClose: () => void;
-  onApplyAutoSeating: (requests: Record<string, SeatingRequestItem>) => void;
-}
-
-function generateToken() {
-  return Math.random().toString(36).substring(2, 10);
+  onApplyAutoSeating: (requests: SeatingRequests) => void;
 }
 
 export default function AdminSeatingSurveyModal({
@@ -26,11 +22,8 @@ export default function AdminSeatingSurveyModal({
 }: Props) {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [surveyMeta, setSurveyMeta] = useState<SeatingSurveyMeta>({
-    isActive: true,
-    updatedAt: new Date().toISOString(),
-    requests: {},
-  });
+  const [isActive, setIsActive] = useState(true);
+  const [requests, setRequests] = useState<SeatingRequests>({});
   const [searchTerm, setSearchTerm] = useState("");
   const [copyFeedback, setCopyFeedback] = useState<string | null>(null);
 
@@ -41,46 +34,9 @@ export default function AdminSeatingSurveyModal({
     async function loadSurvey() {
       try {
         setLoading(true);
-        const ref = doc(db, "classes", classId, "meta", "seating_survey");
-        const snap = await getDoc(ref);
-
-        let data: SeatingSurveyMeta;
-        if (snap.exists()) {
-          data = snap.data() as SeatingSurveyMeta;
-        } else {
-          data = {
-            isActive: true,
-            updatedAt: new Date().toISOString(),
-            requests: {},
-          };
-        }
-
-        // Synchronize roster: make sure all roster students exist in requests mapping
-        const currentRequests = { ...(data.requests || {}) };
-        let hasChanges = false;
-
-        roster.forEach((name) => {
-          if (!currentRequests[name]) {
-            currentRequests[name] = {
-              token: generateToken(),
-              studentName: name,
-              eligible: false,
-              createdAt: new Date().toISOString(),
-            };
-            hasChanges = true;
-          }
-        });
-
-        const syncedData: SeatingSurveyMeta = {
-          ...data,
-          requests: currentRequests,
-        };
-
-        setSurveyMeta(syncedData);
-
-        if (hasChanges && snap.exists()) {
-          await setDoc(ref, syncedData, { merge: true });
-        }
+        const survey = await syncSurvey(classId, roster, true);
+        setIsActive(survey.meta.isActive);
+        setRequests(survey.requests);
       } catch (err) {
         console.error("Error loading seating survey:", err);
       } finally {
@@ -91,12 +47,11 @@ export default function AdminSeatingSurveyModal({
     loadSurvey();
   }, [classId, isOpen, roster]);
 
-  const saveSurvey = async (updated: SeatingSurveyMeta) => {
+  const save = async (write: () => Promise<void>, onSaved: () => void) => {
     setSaving(true);
     try {
-      setSurveyMeta(updated);
-      const ref = doc(db, "classes", classId, "meta", "seating_survey");
-      await setDoc(ref, updated, { merge: true });
+      await write();
+      onSaved();
     } catch (err) {
       console.error("Error saving survey:", err);
       alert("שגיאה בשמירת השינויים");
@@ -105,56 +60,34 @@ export default function AdminSeatingSurveyModal({
     }
   };
 
-  const handleToggleActive = () => {
-    saveSurvey({
-      ...surveyMeta,
-      isActive: !surveyMeta.isActive,
-      updatedAt: new Date().toISOString(),
-    });
+  const handleToggleActive = () =>
+    save(
+      () => updateDoc(surveyRef(classId), { isActive: !isActive, updatedAt: new Date().toISOString() }),
+      () => setIsActive(!isActive)
+    );
+
+  // Only `eligible` is written, so a student submitting meanwhile is not overwritten
+  const setEligible = (names: string[], eligible: boolean) => {
+    const known = names.filter((name) => requests[name]);
+    const batch = writeBatch(db);
+    known.forEach((name) => batch.update(requestRef(classId, requests[name].token), { eligible }));
+    return save(
+      () => batch.commit(),
+      () =>
+        setRequests((prev) => ({
+          ...prev,
+          ...Object.fromEntries(known.map((name) => [name, { ...prev[name], eligible }])),
+        }))
+    );
   };
 
-  const handleToggleEligible = (studentName: string) => {
-    const current = surveyMeta.requests[studentName];
-    if (!current) return;
-
-    const updated = {
-      ...surveyMeta,
-      requests: {
-        ...surveyMeta.requests,
-        [studentName]: {
-          ...current,
-          eligible: !current.eligible,
-          token: current.token || generateToken(),
-        },
-      },
-      updatedAt: new Date().toISOString(),
-    };
-    saveSurvey(updated);
-  };
-
-  const handleSelectAll = (eligible: boolean) => {
-    const updatedRequests = { ...surveyMeta.requests };
-    roster.forEach((name) => {
-      if (updatedRequests[name]) {
-        updatedRequests[name] = {
-          ...updatedRequests[name],
-          eligible,
-          token: updatedRequests[name].token || generateToken(),
-        };
-      }
-    });
-
-    saveSurvey({
-      ...surveyMeta,
-      requests: updatedRequests,
-      updatedAt: new Date().toISOString(),
-    });
-  };
+  const handleToggleEligible = (name: string) => setEligible([name], !requests[name]?.eligible);
+  const handleSelectAll = (eligible: boolean) => setEligible(roster, eligible);
 
   // Identify mutual selections
   const mutualStudents = useMemo(() => {
     const set = new Set<string>();
-    const reqs = surveyMeta.requests || {};
+    const reqs = requests;
 
     Object.values(reqs).forEach((reqA) => {
       if (!reqA.eligible) return;
@@ -177,7 +110,7 @@ export default function AdminSeatingSurveyModal({
     });
 
     return set;
-  }, [surveyMeta.requests]);
+  }, [requests]);
 
   const copyToClipboard = (text: string, label: string) => {
     navigator.clipboard.writeText(text);
@@ -205,7 +138,7 @@ export default function AdminSeatingSurveyModal({
 
   // Statistics
   const stats = useMemo(() => {
-    const reqs = Object.values(surveyMeta.requests || {});
+    const reqs = Object.values(requests);
     const eligibleCount = reqs.filter((r) => r.eligible).length;
     const submittedCount = reqs.filter((r) => r.eligible && r.choice1).length;
     return {
@@ -213,7 +146,7 @@ export default function AdminSeatingSurveyModal({
       eligible: eligibleCount,
       submitted: submittedCount,
     };
-  }, [roster.length, surveyMeta.requests]);
+  }, [roster.length, requests]);
 
   if (!isOpen) return null;
 
@@ -252,17 +185,17 @@ export default function AdminSeatingSurveyModal({
               onClick={handleToggleActive}
               disabled={saving}
               className={`px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all cursor-pointer flex items-center gap-1.5 ${
-                surveyMeta.isActive
+                isActive
                   ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40"
                   : "bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/40"
               }`}
             >
               <span
                 className={`w-2 h-2 rounded-full ${
-                  surveyMeta.isActive ? "bg-emerald-500 animate-pulse" : "bg-red-500"
+                  isActive ? "bg-emerald-500 animate-pulse" : "bg-red-500"
                 }`}
               />
-              <span>{surveyMeta.isActive ? "הסקר פתוח לבקשות" : "הסקר סגור"}</span>
+              <span>{isActive ? "הסקר פתוח לבקשות" : "הסקר סגור"}</span>
             </button>
 
             <button
@@ -338,7 +271,7 @@ export default function AdminSeatingSurveyModal({
           ) : (
             <div className="space-y-2">
               {filteredStudents.map((name) => {
-                const req = surveyMeta.requests[name];
+                const req = requests[name];
                 const isEligible = !!req?.eligible;
                 const hasSubmitted = !!req?.choice1;
                 const c1 = req?.choice1;
@@ -363,6 +296,7 @@ export default function AdminSeatingSurveyModal({
                         type="checkbox"
                         checked={isEligible}
                         onChange={() => handleToggleEligible(name)}
+                        disabled={saving}
                         className="w-4 h-4 rounded text-violet-600 cursor-pointer accent-violet-600"
                       />
                       <div>
@@ -464,7 +398,7 @@ export default function AdminSeatingSurveyModal({
 
             <button
               onClick={() => {
-                onApplyAutoSeating(surveyMeta.requests);
+                onApplyAutoSeating(requests);
                 onClose();
               }}
               disabled={stats.submitted === 0}

@@ -17,7 +17,8 @@ import {
 import { db } from "@/lib/firebase";
 import AdminSeatingSurveyModal from "@/components/admin/tabs/AdminSeatingSurveyModal";
 import { generateAutoSeating } from "@/lib/seatingAlgorithm";
-import { SeatingRequestItem, SeatingSurveyMeta } from "@/types/seating-request";
+import { SeatingRequestItem } from "@/types/seating-request";
+import { requestsByStudent, requestsCol, syncSurvey } from "@/lib/seatingSurvey";
 
 type SeatField =
   | "desk1_right" | "desk1_left"
@@ -159,15 +160,18 @@ export default function AdminSeating({ classId }: Props) {
     }
   }, [draftLoaded, publishedLoaded, rows.length, publishedRows, classId]);
 
-  // ── Load seating survey meta ──
+  // ── Load seating survey requests ──
   useEffect(() => {
-    return onSnapshot(doc(db, "classes", classId, "meta", "seating_survey"), (snap) => {
-      if (snap.exists()) {
-        const data = snap.data() as SeatingSurveyMeta;
-        setSurveyRequests(data.requests || {});
-      }
+    return onSnapshot(requestsCol(classId), (snap) => {
+      setSurveyRequests(requestsByStudent(snap.docs.map((d) => d.data() as SeatingRequestItem)));
     });
   }, [classId]);
+
+  // ── Keep the survey's list of classmates in line with the roster ──
+  useEffect(() => {
+    if (!rosterLoaded || roster.length === 0) return;
+    syncSurvey(classId, roster, false).catch((err) => console.error("Error syncing survey:", err));
+  }, [classId, roster, rosterLoaded]);
 
   // ── Load roster from Firestore ──
   useEffect(() => {

@@ -6,7 +6,7 @@ import {
   createUserWithEmailAndPassword,
   updateProfile,
 } from "firebase/auth";
-import { doc, setDoc, getDoc } from "firebase/firestore";
+import { doc, runTransaction, setDoc } from "firebase/firestore";
 import { auth, db } from "@/lib/firebase";
 import { UserProfile, UserRole } from "@/types/user";
 
@@ -65,21 +65,6 @@ export default function AuthModal({
     try {
       const normalizedEmail = email.trim().toLowerCase();
 
-      // Check if email is in whitelist for automatic instant approval
-      let isWhitelisted = false;
-      try {
-        const whitelistDocRef = doc(db, "classes", classId, "meta", "whitelist");
-        const whitelistSnap = await getDoc(whitelistDocRef);
-        if (whitelistSnap.exists()) {
-          const list = (whitelistSnap.data()?.emails || []) as string[];
-          if (list.map((e) => e.toLowerCase()).includes(normalizedEmail)) {
-            isWhitelisted = true;
-          }
-        }
-      } catch (checkErr) {
-        console.warn("Whitelist check skipped:", checkErr);
-      }
-
       // Create Firebase Auth user
       const userCredential = await createUserWithEmailAndPassword(
         auth,
@@ -98,14 +83,25 @@ export default function AuthModal({
         fullName: fullName.trim(),
         role,
         ...(role === "parent" ? { studentName: studentName.trim() } : {}),
-        status: isWhitelisted ? "approved" : "pending",
+        status: "pending",
         createdAt: new Date().toISOString(),
-        ...(isWhitelisted
-          ? { approvedAt: new Date().toISOString(), approvedBy: "whitelist_auto" }
-          : {}),
       };
 
-      await setDoc(doc(db, "users", user.uid), newProfile);
+      const userRef = doc(db, "users", user.uid);
+      await setDoc(userRef, newProfile);
+
+      // Firestore rules accept this only if the email is on the class whitelist.
+      // A transaction, unlike updateDoc, does not show the change before the server accepts it.
+      const isWhitelisted = await runTransaction(db, async (tx) => {
+        tx.update(userRef, {
+          status: "approved",
+          approvedAt: new Date().toISOString(),
+          approvedBy: "whitelist_auto",
+        });
+      }).then(
+        () => true,
+        () => false
+      );
 
       // Send email notification to teacher/admin if pending approval
       if (!isWhitelisted) {

@@ -21,6 +21,9 @@ In compliance with student privacy protection requirements, the site is gated: s
 - **Storage:** `classes/{classId}/gallery/{filename}` — for gallery photos and announcement attachments
 - **Auth:** Email + Password authentication with role-based gatekeeping and admin approval.
 - **Security rules:** Read permitted only for approved users and admins; write permitted only for admins.
+  - New users always register as `pending`; only an admin, or the email whitelist enforced in the rules, can approve them.
+  - The student roster, whitelist and seating survey are admin-only. Each student's survey request is `classes/{classId}/seating_requests/{token}`, readable only through their personal link.
+  - One assistant account may add and delete events only (see `isEventsAssistant` in `firestore.rules`).
 
 ### Firestore Collections
 | Collection | One doc per | Key fields |
