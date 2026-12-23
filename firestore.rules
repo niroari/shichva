@@ -82,10 +82,10 @@ service cloud.firestore {
       );
     }
 
-    // Dedicated assistant account: may only add and delete events in kita2.
+    // Dedicated assistant account: may only add and delete events and announcements in kita2.
     // The UID below is that account's User UID (Firebase Console > Authentication).
-    // To revoke access, remove this function and the rule that uses it, then redeploy.
-    function isEventsAssistant() {
+    // To revoke access, remove this function and the rules that use it, then redeploy.
+    function isAssistant() {
       return isAuthenticated() &&
         request.auth.uid == 'OWmP2njpgIc4SEXFf0tYKKOAnlR2' &&
         isApprovedOrAdmin();
@@ -181,6 +181,24 @@ service cloud.firestore {
         data.category in ['מבחן', 'בוחן', 'אירוע', 'חג', 'חופש', 'טיול'];
     }
 
+    // Text and link announcements only: attachments (imageUrl, fileUrl...) are left to admins
+    function isValidAssistantAnnouncement(data) {
+      return data.keys().hasOnly(['order', 'date', 'title', 'body', 'important', 'hidden', 'linkUrl', 'linkTitle']) &&
+        data.keys().hasAll(['order', 'date', 'title', 'body', 'important', 'hidden']) &&
+        data.order is number &&
+        data.date is string &&
+        data.date.size() <= 50 &&
+        data.title is string &&
+        data.title.size() > 0 &&
+        data.title.size() <= 200 &&
+        data.body is string &&
+        data.body.size() <= 5000 &&
+        data.important is bool &&
+        data.hidden is bool &&
+        (!('linkUrl' in data) || (data.linkUrl is string && data.linkUrl.size() <= 1000)) &&
+        (!('linkTitle' in data) || (data.linkTitle is string && data.linkTitle.size() <= 200));
+    }
+
     // ===============================================================
     // Rules
     // ===============================================================
@@ -224,8 +242,14 @@ service cloud.firestore {
 
     // Events: the assistant account can add and delete, not edit (admins are covered by the rule below)
     match /classes/kita2/events/{eventId} {
-      allow create: if isEventsAssistant() && isValidEventDoc(request.resource.data);
-      allow delete: if isEventsAssistant();
+      allow create: if isAssistant() && isValidEventDoc(request.resource.data);
+      allow delete: if isAssistant();
+    }
+
+    // Announcements: same as events, add and delete only
+    match /classes/kita2/announcements/{announcementId} {
+      allow create: if isAssistant() && isValidAssistantAnnouncement(request.resource.data);
+      allow delete: if isAssistant();
     }
 
     // Protected class content (announcements, schedule, events, seating, gallery, teachers, links, subjects, emergency, etc.)
