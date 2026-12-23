@@ -1,0 +1,45 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    // Roles live in Firestore. Reading them from here needs the IAM role
+    // "Firebase Rules Firestore Service Agent" on the Storage service account;
+    // `firebase deploy --only storage` offers to grant it when run interactively.
+    function userData() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return request.auth != null && userData().role == 'admin';
+    }
+
+    // Dedicated assistant account, same UID as isAssistant() in firestore.rules
+    function isAssistant() {
+      return request.auth != null &&
+        request.auth.uid == 'OWmP2njpgIc4SEXFf0tYKKOAnlR2' &&
+        userData().status == 'approved';
+    }
+
+    function isAnnouncementFile(fileName) {
+      return fileName.matches('^announcement_[0-9]+_.+$');
+    }
+
+    function isAllowedUpload(file) {
+      return file.size < 10 * 1024 * 1024 &&
+        file.contentType.matches('^(application/pdf|image/(jpeg|png|webp|gif))$');
+    }
+
+    // Visitors open files through the download URL saved with the content. Its token
+    // grants access on its own, so nobody else needs read access here.
+    match /{allPaths=**} {
+      allow read, write: if isAdmin();
+    }
+
+    // Announcement attachments share the gallery folder and are told apart by the
+    // "announcement_" prefix. The assistant can add and delete them, not overwrite.
+    match /classes/kita2/gallery/{fileName} {
+      allow get, delete: if isAssistant() && isAnnouncementFile(fileName);
+      allow create: if isAssistant() && isAnnouncementFile(fileName) && isAllowedUpload(request.resource);
+    }
+  }
+}

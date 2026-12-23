@@ -181,9 +181,31 @@ service cloud.firestore {
         data.category in ['מבחן', 'בוחן', 'אירוע', 'חג', 'חופש', 'טיול'];
     }
 
-    // Text and link announcements only: attachments (imageUrl, fileUrl...) are left to admins
+    // An attachment is a file uploaded to Storage or, when that fails, embedded as a data URL
+    function isAttachmentUrl(url, fileType) {
+      return url is string && (
+        (fileType == 'pdf' && url[0:28] == 'data:application/pdf;base64,') ||
+        (fileType == 'image' && url[0:11] == 'data:image/') ||
+        url[0:83] == 'https://firebasestorage.googleapis.com/v0/b/shichva-9b284.firebasestorage.app/o/cla'
+      );
+    }
+
+    function isValidAttachment(data) {
+      return !data.keys().hasAny(['imageUrl', 'fileUrl', 'fileName', 'fileType', 'imageStoragePath']) || (
+        data.keys().hasAll(['imageUrl', 'fileUrl', 'fileName', 'fileType']) &&
+        data.fileType in ['pdf', 'image'] &&
+        isAttachmentUrl(data.imageUrl, data.fileType) &&
+        data.fileUrl == data.imageUrl &&
+        data.fileName is string &&
+        data.fileName.size() <= 300 &&
+        (!('imageStoragePath' in data) || data.imageStoragePath.matches('^classes/kita2/gallery/announcement_[^/]+$'))
+      );
+    }
+
     function isValidAssistantAnnouncement(data) {
-      return data.keys().hasOnly(['order', 'date', 'title', 'body', 'important', 'hidden', 'linkUrl', 'linkTitle']) &&
+      return data.keys().hasOnly(['order', 'date', 'title', 'body', 'important', 'hidden', 'linkUrl', 'linkTitle',
+          'imageUrl', 'fileUrl', 'fileName', 'fileType', 'imageStoragePath']) &&
+        isValidAttachment(data) &&
         data.keys().hasAll(['order', 'date', 'title', 'body', 'important', 'hidden']) &&
         data.order is number &&
         data.date is string &&
