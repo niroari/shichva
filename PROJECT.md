@@ -23,7 +23,7 @@ In compliance with student privacy protection requirements, the site is gated: s
 - **Security rules:** Read permitted only for approved users and admins; write permitted only for admins.
   - New users always register as `pending`; only an admin, or the email whitelist enforced in the rules, can approve them.
   - The student roster, whitelist and seating survey are admin-only. Each student's survey request is `classes/{classId}/seating_requests/{token}`, readable only through their personal link.
-  - One assistant account may only add and delete events and announcements, including announcement attachments (see `isAssistant` in `firestore.rules` and `storage.rules`).
+  - One assistant account may only add and delete events and announcements, including announcement attachments, and reorder announcements (see `isAssistant` in `firestore.rules` and `storage.rules`).
   - Storage: only admins can upload, list and delete files (`storage.rules`). Visitors open files through the saved download URL.
 
 ### Firestore Collections

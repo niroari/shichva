@@ -82,7 +82,8 @@ service cloud.firestore {
       );
     }
 
-    // Dedicated assistant account: may only add and delete events and announcements in kita2.
+    // Dedicated assistant account: may only add and delete events and announcements,
+    // and reorder announcements, in kita2.
     // The UID below is that account's User UID (Firebase Console > Authentication).
     // To revoke access, remove this function and the rules that use it, then redeploy.
     function isAssistant() {
@@ -268,9 +269,12 @@ service cloud.firestore {
       allow delete: if isAssistant();
     }
 
-    // Announcements: same as events, add and delete only
+    // Announcements: add, delete and reorder. Reordering may change nothing but `order`.
     match /classes/kita2/announcements/{announcementId} {
       allow create: if isAssistant() && isValidAssistantAnnouncement(request.resource.data);
+      allow update: if isAssistant() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['order']) &&
+        request.resource.data.order is number;
       allow delete: if isAssistant();
     }
 
