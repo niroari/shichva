@@ -171,7 +171,11 @@ service cloud.firestore {
     // Matches the event shape written by components/admin/tabs/AdminEvents.tsx
     function isValidEventDoc(data) {
       return data.keys().hasOnly(['date', 'endDate', 'title', 'time', 'category']) &&
-        data.keys().hasAll(['date', 'title', 'time', 'category']) &&
+        hasValidEventFields(data);
+    }
+
+    function hasValidEventFields(data) {
+      return data.keys().hasAll(['date', 'title', 'time', 'category']) &&
         data.date is timestamp &&
         (!('endDate' in data) || data.endDate == null || (data.endDate is timestamp && data.endDate >= data.date)) &&
         data.title is string &&
@@ -263,9 +267,13 @@ service cloud.firestore {
         isValidSeatingChoice(request.resource.data, resource.data.partners);
     }
 
-    // Events: the assistant account can add and delete, not edit (admins are covered by the rule below)
+    // Events: the assistant account can add, edit and delete (admins are covered by the rule below).
+    // Editing may change only the fields of the event form.
     match /classes/kita2/events/{eventId} {
       allow create: if isAssistant() && isValidEventDoc(request.resource.data);
+      allow update: if isAssistant() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['date', 'endDate', 'title', 'time', 'category']) &&
+        hasValidEventFields(request.resource.data);
       allow delete: if isAssistant();
     }
 
