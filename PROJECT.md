@@ -8,6 +8,7 @@ In compliance with student privacy protection requirements, the site is gated: s
 ## Routing
 - **Protected Class Page:** `/` (`app/page.tsx`) — Gated by `<AuthGate>` with registration, login, and pending approval screens.
 - **Admin Panel:** `/admin` (`app/admin/page.tsx`) — Teacher management interface including user approvals and whitelist.
+- **Events Feed:** `GET /api/events-feed?key=...` — Read-only JSON of current and upcoming `kita2` events (title, date, endDate, category). Needs `EVENTS_FEED_KEY` and `FIREBASE_SERVICE_ACCOUNT` on the server.
 
 ## Tech Stack
 - **Framework:** Next.js 16 (App Router), React, TypeScript
