@@ -1,16 +1,8 @@
-import { createHash, timingSafeEqual } from "node:crypto";
-import type { NextRequest } from "next/server";
 import type { Timestamp } from "firebase-admin/firestore";
 import { getAdminDb } from "@/lib/firebaseAdmin";
 
-const NO_STORE = { "Cache-Control": "no-store" };
-
-function isValidKey(key: string | null) {
-  const expected = process.env.EVENTS_FEED_KEY;
-  if (!expected || !key) return false;
-  const hash = (value: string) => createHash("sha256").update(value).digest();
-  return timingSafeEqual(hash(key), hash(expected));
-}
+// The feed is open to everyone, so the CDN answers repeated requests instead of Firestore
+const CACHE_5_MINUTES = { "Cache-Control": "public, max-age=0, s-maxage=300" };
 
 const israelDay = new Intl.DateTimeFormat("en-CA", {
   timeZone: "Asia/Jerusalem",
@@ -26,14 +18,10 @@ function toDay(date: Date) {
 }
 
 /**
- * Read-only list of the class events, for an automatic comparison with the grade calendar.
+ * Public, read-only list of the class events, for an automatic comparison with the grade calendar.
  * Returns only title, dates and category. An event that already started but has not ended is included.
  */
-export async function GET(request: NextRequest) {
-  if (!isValidKey(request.nextUrl.searchParams.get("key"))) {
-    return Response.json({ error: "Unauthorized" }, { status: 401, headers: NO_STORE });
-  }
-
+export async function GET() {
   try {
     const snapshot = await getAdminDb()
       .collection("classes/kita2/events")
@@ -59,9 +47,9 @@ export async function GET(request: NextRequest) {
       .filter((event) => (event.endDate ?? event.date) >= today)
       .sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title, "he"));
 
-    return Response.json({ events }, { headers: NO_STORE });
+    return Response.json({ events }, { headers: CACHE_5_MINUTES });
   } catch (error) {
     console.error("events-feed failed:", error);
-    return Response.json({ error: "Failed to load events" }, { status: 500, headers: NO_STORE });
+    return Response.json({ error: "Failed to load events" }, { status: 500, headers: { "Cache-Control": "no-store" } });
   }
 }
